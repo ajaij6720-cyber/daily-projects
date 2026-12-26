@@ -1,0 +1,57 @@
+name: Daily project
+
+on:
+  schedule:
+    - cron: "30 3 * * *"   # 9:00 AM IST
+  workflow_dispatch:        # manual "Run workflow" button
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate project
+        env:
+          KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 - <<'EOF'
+          import datetime, json, os, pathlib, re, urllib.request
+
+          root = pathlib.Path("projects")
+          root.mkdir(exist_ok=True)
+          done = ", ".join(p.name for p in root.iterdir()) or "none"
+          prompt = (
+              "Write one small beginner Python program using only the standard library. "
+              f"It must differ from these: {done}. "
+              "First line: a short project name. Then only the code, no markdown."
+          )
+          req = urllib.request.Request(
+              "https://generativelanguage.googleapis.com/v1beta/models/"
+              "gemini-3.1-flash-lite:generateContent",
+              data=json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode(),
+              headers={"Content-Type": "application/json", "x-goog-api-key": os.environ["KEY"]},
+          )
+          reply = json.load(urllib.request.urlopen(req, timeout=120))
+          text = reply["candidates"][0]["content"]["parts"][0]["text"].strip()
+          lines = [l for l in text.splitlines() if not l.startswith("```")]
+          name = re.sub(r"[^a-z0-9]+", "-", lines[0].lower()).strip("-")[:40] or "project"
+          code = "\n".join(lines[1:]).strip() + "\n"
+          compile(code, "main.py", "exec")   # stop if the code has syntax errors
+
+          folder = root / f"{datetime.date.today()}-{name}"
+          folder.mkdir(exist_ok=True)
+          (folder / "main.py").write_text(code)
+          (folder / "README.md").write_text(f"# {name}\n\nAI-generated. Run: `python main.py`\n")
+          EOF
+
+      - name: Commit and push
+        run: |
+          git config user.name "${{ github.repository_owner }}"
+          git config user.email "${{ vars.GIT_EMAIL }}"
+          git add projects
+          git commit -m "Add daily project"
+          git push
